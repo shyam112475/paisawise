@@ -1,0 +1,6 @@
+{
+  "name": "Paisawise",
+  "description": "Offline-first personal expense and account balance tracker stored privately on your device.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
