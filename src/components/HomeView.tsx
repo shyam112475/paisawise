@@ -16,6 +16,7 @@ import {
   getMonthPrefix,
   getTodayISO,
   getWeekStartISO,
+  isBackupStale,
 } from '../utils/format';
 import { AccountIcon } from './Icons';
 import { TransactionRow } from './TransactionRow';
@@ -35,6 +36,7 @@ interface HomeViewProps {
   onOpenPaytmImport: () => void;
   onOpenBudgets: () => void;
   onDismissPrivacyNotice: () => void;
+  onBackupNow: () => void;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -52,6 +54,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenPaytmImport,
   onOpenBudgets,
   onDismissPrivacyNotice,
+  onBackupNow,
 }) => {
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [openingInput, setOpeningInput] = useState('');
@@ -121,7 +124,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   return (
     <div className="space-y-6">
       {!settings.privacyNoticeDismissed && (
-        <div className="rounded-2xl bg-white dark:bg-[#151A24] border border-slate-200 dark:border-slate-800 px-4 py-3.5 flex items-center justify-between gap-3 shadow-sm">
+        <div className="rounded-2xl bg-white dark:bg-[#151A24] border border-slate-200/80 dark:border-slate-800 px-4 py-3.5 flex items-center justify-between gap-3 card-surface">
           <div className="flex items-center gap-3 min-w-0">
             <ShieldCheck className="w-5 h-5 text-emerald-500 shrink-0" />
             <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300">
@@ -134,6 +137,29 @@ export const HomeView: React.FC<HomeViewProps> = ({
             className="min-h-[40px] px-3 rounded-xl text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 transition-colors whitespace-nowrap shrink-0"
           >
             Got it
+          </button>
+        </div>
+      )}
+
+      {isBackupStale(settings.lastBackupAt, 7) && (
+        <div
+          role="alert"
+          className="rounded-2xl bg-amber-50 dark:bg-amber-500/12 border border-amber-200 dark:border-amber-500/30 px-4 py-3.5 flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
+            <p className="text-xs sm:text-sm font-medium text-amber-900 dark:text-amber-200">
+              {settings.lastBackupAt
+                ? 'No backup taken in the last 7 days. Download a backup to keep your data safe.'
+                : 'No backup saved yet. Download a JSON backup to protect your local data.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onBackupNow}
+            className="min-h-[40px] px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+          >
+            Backup now
           </button>
         </div>
       )}

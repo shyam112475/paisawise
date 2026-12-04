@@ -65,6 +65,8 @@ export interface MonthlyBudget {
 
 export type DateFormatOption = 'dd-MM-yyyy' | 'dd MMM yyyy' | 'yyyy-MM-dd';
 
+export type PersistentStorageStatus = 'checking' | 'granted' | 'not-granted' | 'unsupported';
+
 export interface AppSettings {
   theme: 'dark' | 'light';
   currencySymbol: string;
@@ -73,6 +75,8 @@ export interface AppSettings {
   reminderTime: string;
   privacyNoticeDismissed: boolean;
   lastReminderDate?: string;
+  autoBackupEnabled: boolean;
+  lastBackupAt?: string;
 }
 
 export interface AppData {

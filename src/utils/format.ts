@@ -96,6 +96,25 @@ export function formatMonthLabel(monthPrefix: string): string {
   return `${monthName} ${yyyy}`;
 }
 
+export function formatBackupDateTime(iso?: string): string {
+  if (!iso) return 'Never';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Never';
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}-${mm}-${yyyy} ${hh}:${min}`;
+}
+
+export function isBackupStale(lastBackupAt?: string, days = 7): boolean {
+  if (!lastBackupAt) return true;
+  const ts = new Date(lastBackupAt).getTime();
+  if (Number.isNaN(ts)) return true;
+  return Date.now() - ts > days * 24 * 60 * 60 * 1000;
+}
+
 export function generateId(prefix = 'id'): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}_${crypto.randomUUID().slice(0, 12)}`;

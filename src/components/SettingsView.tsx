@@ -15,32 +15,25 @@ import type {
   AppSettings,
   Category,
   DateFormatOption,
+  PersistentStorageStatus,
   Transaction,
 } from '../types';
 import { normalizeAppData } from '../db/storage';
-import { formatCurrency, getTodayISO } from '../utils/format';
+import { downloadFile } from '../utils/backup';
+import { formatBackupDateTime, formatCurrency, getTodayISO } from '../utils/format';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsViewProps {
   data: AppData;
+  persistentStatus: PersistentStorageStatus;
+  onRequestPersistentStorage: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onDeleteAccount: (accountId: string) => void;
+  onExportJSON: () => void;
   onRestoreBackup: (restored: AppData) => void;
   onClearAllData: () => void;
   onOpenPaytmImport: () => void;
-}
-
-function downloadFile(filename: string, content: string, mimeType: string) {
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
 }
 
 function escapeCSV(val: string | number): string {
@@ -53,8 +46,11 @@ function escapeCSV(val: string | number): string {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   data,
+  persistentStatus,
+  onRequestPersistentStorage,
   onUpdateSettings,
   onDeleteAccount,
+  onExportJSON,
   onRestoreBackup,
   onClearAllData,
   onOpenPaytmImport,
@@ -120,8 +116,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleExportJSON = () => {
-    const json = JSON.stringify(data, null, 2);
-    downloadFile(`paisawise-backup-${getTodayISO()}.json`, json, 'application/json');
+    onExportJSON();
     setStatusMessage('JSON backup exported to downloads.');
   };
 
@@ -172,8 +167,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Private & offline by design
             </h2>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              All your balances, transactions, and budgets stay strictly on this device. There is no account, no login, and no server. Export a JSON backup regularly to keep a copy safe.
+              All your balances, transactions, and budgets are stored in IndexedDB strictly on this device. There is no account, no login, and no server.
             </p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+              <span>
+                Persistent storage:{' '}
+                <strong
+                  className={
+                    persistentStatus === 'granted'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-slate-800 dark:text-slate-200'
+                  }
+                >
+                  {persistentStatus === 'granted'
+                    ? 'Granted'
+                    : persistentStatus === 'not-granted'
+                    ? 'Not granted'
+                    : persistentStatus === 'unsupported'
+                    ? 'Not supported'
+                    : 'Checking...'}
+                </strong>
+              </span>
+              {persistentStatus === 'not-granted' && (
+                <button
+                  type="button"
+                  onClick={onRequestPersistentStorage}
+                  className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline"
+                >
+                  Request again
+                </button>
+              )}
+            </div>
             <div className="mt-3">
               <PWAInstallButton compact />
             </div>
@@ -323,10 +347,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* Paytm Import & Backup */}
-      <section className="rounded-3xl bg-white dark:bg-[#151A24] border border-slate-200 dark:border-slate-800 p-5 space-y-3 shadow-sm">
-        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-          Import & Backup
-        </h2>
+      <section className="rounded-3xl bg-white dark:bg-[#151A24] border border-slate-200/80 dark:border-slate-800 p-5 space-y-3.5 card-surface">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Import & Backup
+          </h2>
+          <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
+            Last backup: {formatBackupDateTime(settings.lastBackupAt)}
+          </span>
+        </div>
+
+        {/* Auto backup toggle */}
+        <div className="flex items-center justify-between gap-3 rounded-2xl bg-slate-50 dark:bg-[#0B0E14] border border-slate-200/70 dark:border-slate-800 px-4 py-3">
+          <div>
+            <div className="text-sm font-medium text-slate-800 dark:text-slate-200">
+              Auto backup
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Download JSON backup after every save, or daily on open
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={settings.autoBackupEnabled}
+            onClick={() =>
+              onUpdateSettings({ autoBackupEnabled: !settings.autoBackupEnabled })
+            }
+            className={`w-12 h-7 rounded-full p-1 transition-colors shrink-0 ${
+              settings.autoBackupEnabled
+                ? 'bg-emerald-600'
+                : 'bg-slate-300 dark:bg-slate-700'
+            }`}
+          >
+            <span
+              className={`block w-5 h-5 rounded-full bg-white transition-transform ${
+                settings.autoBackupEnabled ? 'translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
 
         <button
           type="button"

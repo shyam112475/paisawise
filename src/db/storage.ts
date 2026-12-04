@@ -1,11 +1,13 @@
-import type { Account, AppData, Category, Transaction } from '../types';
+import type { Account, AppData, Category, PersistentStorageStatus, Transaction } from '../types';
 
 const DB_NAME = 'paisawise_db';
 const DB_VERSION = 1;
 const STORE_NAME = 'app_state';
 const ROOT_KEY = 'root';
-const LS_FALLBACK_KEY = 'paisawise_data_v1';
-const LS_THEME_KEY = 'paisawise_theme';
+
+// Legacy localStorage keys only checked for one-time migration into IndexedDB, then removed
+const LEGACY_LS_KEY = 'paisawise_data_v1';
+const LEGACY_LS_THEME_KEY = 'paisawise_theme';
 
 export const DEFAULT_ACCOUNTS: Account[] = [
   {
@@ -68,6 +70,7 @@ export function createInitialAppData(): AppData {
       reminderEnabled: false,
       reminderTime: '21:00',
       privacyNoticeDismissed: false,
+      autoBackupEnabled: false,
     },
   };
 }
@@ -75,7 +78,7 @@ export function createInitialAppData(): AppData {
 function openDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
-      reject(new Error('IndexedDB unavailable'));
+      reject(new Error('IndexedDB is unavailable in this browser'));
       return;
     }
     const request = indexedDB.open(DB_NAME, DB_VERSION);
@@ -91,8 +94,8 @@ function openDB(): Promise<IDBDatabase> {
 }
 
 export async function loadAppData(): Promise<AppData> {
+  const db = await openDB();
   try {
-    const db = await openDB();
     const result = await new Promise<AppData | undefined>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const store = tx.objectStore(STORE_NAME);
@@ -100,55 +103,92 @@ export async function loadAppData(): Promise<AppData> {
       req.onsuccess = () => resolve(req.result as AppData | undefined);
       req.onerror = () => reject(req.error);
     });
-    db.close();
 
     if (result && Array.isArray(result.accounts)) {
+      // Clean up any legacy localStorage keys if still present
+      cleanupLegacyLocalStorage();
       return normalizeAppData(result);
     }
-  } catch {
-    // Fallback to localStorage below
-  }
 
-  try {
-    const raw = localStorage.getItem(LS_FALLBACK_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as AppData;
-      if (parsed && Array.isArray(parsed.accounts)) {
-        return normalizeAppData(parsed);
-      }
+    // One-time migration if user had data in legacy localStorage from an earlier version
+    const migrated = readLegacyLocalStorage();
+    if (migrated) {
+      const normalized = normalizeAppData(migrated);
+      await saveAppData(normalized);
+      cleanupLegacyLocalStorage();
+      return normalized;
     }
-  } catch {
-    // Ignore parse error
-  }
 
-  return createInitialAppData();
+    return createInitialAppData();
+  } finally {
+    db.close();
+  }
 }
 
 export async function saveAppData(data: AppData): Promise<void> {
+  const db = await openDB();
   try {
-    localStorage.setItem(LS_THEME_KEY, data.settings.theme);
-  } catch {
-    // Ignore storage quota error
-  }
-
-  try {
-    localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(data));
-  } catch {
-    // Ignore storage quota error
-  }
-
-  try {
-    const db = await openDB();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
       const req = store.put(data, ROOT_KEY);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? req.error ?? new Error('IndexedDB write failed'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB write aborted'));
     });
+  } finally {
     db.close();
+  }
+}
+
+function readLegacyLocalStorage(): Partial<AppData> | null {
+  try {
+    const raw = window.localStorage.getItem(LEGACY_LS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AppData>;
+    return parsed && Array.isArray(parsed.accounts) ? parsed : null;
   } catch {
-    // Fallback already saved in localStorage
+    return null;
+  }
+}
+
+function cleanupLegacyLocalStorage() {
+  try {
+    window.localStorage.removeItem(LEGACY_LS_KEY);
+    window.localStorage.removeItem(LEGACY_LS_THEME_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export async function requestPersistentStorage(): Promise<PersistentStorageStatus> {
+  if (typeof navigator === 'undefined' || !navigator.storage) {
+    return 'unsupported';
+  }
+  try {
+    if (typeof navigator.storage.persisted === 'function') {
+      const already = await navigator.storage.persisted();
+      if (already) return 'granted';
+    }
+    if (typeof navigator.storage.persist === 'function') {
+      const granted = await navigator.storage.persist();
+      return granted ? 'granted' : 'not-granted';
+    }
+    return 'unsupported';
+  } catch {
+    return 'not-granted';
+  }
+}
+
+export async function checkPersistentStorage(): Promise<PersistentStorageStatus> {
+  if (typeof navigator === 'undefined' || !navigator.storage || typeof navigator.storage.persisted !== 'function') {
+    return 'unsupported';
+  }
+  try {
+    const persisted = await navigator.storage.persisted();
+    return persisted ? 'granted' : 'not-granted';
+  } catch {
+    return 'not-granted';
   }
 }
 
@@ -180,6 +220,8 @@ export function normalizeAppData(raw: Partial<AppData>): AppData {
         : '21:00',
       privacyNoticeDismissed: Boolean(raw.settings?.privacyNoticeDismissed),
       lastReminderDate: raw.settings?.lastReminderDate,
+      autoBackupEnabled: Boolean(raw.settings?.autoBackupEnabled),
+      lastBackupAt: typeof raw.settings?.lastBackupAt === 'string' ? raw.settings.lastBackupAt : undefined,
     },
   };
 }

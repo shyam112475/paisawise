@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Clock,
@@ -14,6 +14,7 @@ import {
   computeAccountBalances,
   createInitialAppData,
   loadAppData,
+  requestPersistentStorage,
   saveAppData,
   sortTransactionsDesc,
 } from './db/storage';
@@ -27,12 +28,14 @@ import type {
   MonthlyBudget,
   ParsedImportEntry,
   ParsedSMSResult,
+  PersistentStorageStatus,
   TabId,
   Transaction,
   TransactionSource,
   TransactionType,
 } from './types';
-import { generateId } from './utils/format';
+import { triggerJsonBackupDownload } from './utils/backup';
+import { generateId, getTodayISO, toLocalISODate } from './utils/format';
 import { AddTransactionView } from './components/AddTransactionView';
 import { HistoryView } from './components/HistoryView';
 import { HomeView } from './components/HomeView';
@@ -60,20 +63,47 @@ export default function App() {
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [toast, setToast] = useState('');
   const [inAppReminderVisible, setInAppReminderVisible] = useState(false);
+  const [persistentStatus, setPersistentStatus] =
+    useState<PersistentStorageStatus>('checking');
+  const pendingAutoBackupRef = useRef(false);
 
   const isOnline = useOnlineStatus();
 
   useEffect(() => {
     let active = true;
-    loadAppData().then((stored) => {
-      if (active) {
-        setData({
-          ...stored,
-          transactions: sortTransactionsDesc(stored.transactions),
-        });
-        setLoaded(true);
-      }
+
+    requestPersistentStorage().then((status) => {
+      if (active) setPersistentStatus(status);
     });
+
+    loadAppData().then((stored) => {
+      if (!active) return;
+      let nextData: AppData = {
+        ...stored,
+        transactions: sortTransactionsDesc(stored.transactions),
+      };
+
+      // Auto backup at least once per day on app open when enabled
+      if (nextData.settings.autoBackupEnabled) {
+        const lastDate = nextData.settings.lastBackupAt
+          ? toLocalISODate(new Date(nextData.settings.lastBackupAt))
+          : null;
+        if (lastDate !== getTodayISO()) {
+          const backupTs = triggerJsonBackupDownload(nextData);
+          nextData = {
+            ...nextData,
+            settings: {
+              ...nextData.settings,
+              lastBackupAt: backupTs,
+            },
+          };
+        }
+      }
+
+      setData(nextData);
+      setLoaded(true);
+    });
+
     return () => {
       active = false;
     };
@@ -94,10 +124,28 @@ export default function App() {
     }
   }, [data.settings.theme]);
 
-  // Persist changes once initial load finishes
+  // Persist changes to IndexedDB once initial load finishes
   useEffect(() => {
     if (!loaded) return;
-    saveAppData(data);
+    let cancelled = false;
+
+    saveAppData(data).then(() => {
+      if (cancelled) return;
+      if (pendingAutoBackupRef.current) {
+        pendingAutoBackupRef.current = false;
+        if (data.settings.autoBackupEnabled) {
+          const ts = triggerJsonBackupDownload(data);
+          setData((prev) => ({
+            ...prev,
+            settings: { ...prev.settings, lastBackupAt: ts },
+          }));
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [data, loaded]);
 
   const showToast = useCallback((msg: string) => {
@@ -143,6 +191,9 @@ export default function App() {
     txInput: Omit<Transaction, 'id' | 'createdAt'>,
     existingId?: string
   ) => {
+    if (data.settings.autoBackupEnabled) {
+      pendingAutoBackupRef.current = true;
+    }
     setData((prev) => {
       let nextTransactions: Transaction[];
       if (existingId) {
@@ -170,6 +221,9 @@ export default function App() {
   };
 
   const handleDeleteTransaction = (id: string) => {
+    if (data.settings.autoBackupEnabled) {
+      pendingAutoBackupRef.current = true;
+    }
     setData((prev) => ({
       ...prev,
       transactions: prev.transactions.filter((t) => t.id !== id),
@@ -180,6 +234,9 @@ export default function App() {
   };
 
   const handleUpdateOpeningBalance = (accountId: string, newOpeningBalance: number) => {
+    if (data.settings.autoBackupEnabled) {
+      pendingAutoBackupRef.current = true;
+    }
     setData((prev) => ({
       ...prev,
       accounts: prev.accounts.map((a) =>
@@ -194,6 +251,9 @@ export default function App() {
     kind: Account['kind'],
     openingBalance: number
   ) => {
+    if (data.settings.autoBackupEnabled) {
+      pendingAutoBackupRef.current = true;
+    }
     const newAcc: Account = {
       id: generateId('acc'),
       name,
@@ -209,6 +269,9 @@ export default function App() {
   };
 
   const handleDeleteAccount = (accountId: string) => {
+    if (data.settings.autoBackupEnabled) {
+      pendingAutoBackupRef.current = true;
+    }
     setData((prev) => ({
       ...prev,
       accounts: prev.accounts.filter((a) => a.id !== accountId),
@@ -217,6 +280,9 @@ export default function App() {
   };
 
   const handleAddCategory = (name: string, type: 'expense' | 'income'): Category => {
+    if (data.settings.autoBackupEnabled) {
+      pendingAutoBackupRef.current = true;
+    }
     const palette = ['#F59E0B', '#3B82F6', '#8B5CF6', '#EC4899', '#10B981', '#06B6D4'];
     const color = palette[data.categories.length % palette.length];
     const created: Category = {
@@ -235,6 +301,9 @@ export default function App() {
   };
 
   const handleUpdateBudget = (budget: MonthlyBudget) => {
+    if (data.settings.autoBackupEnabled) {
+      pendingAutoBackupRef.current = true;
+    }
     setData((prev) => ({ ...prev, budget }));
     showToast('Monthly budget saved.');
   };
@@ -246,10 +315,32 @@ export default function App() {
     }));
   };
 
+  const handleManualJsonBackup = () => {
+    const ts = triggerJsonBackupDownload(data);
+    setData((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, lastBackupAt: ts },
+    }));
+    showToast('JSON backup downloaded.');
+  };
+
+  const handleRequestPersist = async () => {
+    const status = await requestPersistentStorage();
+    setPersistentStatus(status);
+    showToast(
+      status === 'granted'
+        ? 'Persistent storage granted.'
+        : 'Browser did not grant persistent storage.'
+    );
+  };
+
   const handleConfirmImport = (
     entries: ParsedImportEntry[],
     source: TransactionSource
   ) => {
+    if (data.settings.autoBackupEnabled) {
+      pendingAutoBackupRef.current = true;
+    }
     const now = new Date().toISOString();
     const newTx: Transaction[] = entries.map((e) => ({
       id: generateId('tx'),
@@ -448,6 +539,7 @@ export default function App() {
                 onDismissPrivacyNotice={() =>
                   handleUpdateSettings({ privacyNoticeDismissed: true })
                 }
+                onBackupNow={handleManualJsonBackup}
               />
             )}
 
@@ -495,8 +587,11 @@ export default function App() {
             {activeTab === 'settings' && (
               <SettingsView
                 data={data}
+                persistentStatus={persistentStatus}
+                onRequestPersistentStorage={handleRequestPersist}
                 onUpdateSettings={handleUpdateSettings}
                 onDeleteAccount={handleDeleteAccount}
+                onExportJSON={handleManualJsonBackup}
                 onRestoreBackup={handleRestoreBackup}
                 onClearAllData={handleClearAllData}
                 onOpenPaytmImport={() => setImportModalOpen(true)}
