@@ -1,13 +1,20 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Bell,
+  Check,
   Download,
   FileSpreadsheet,
   Moon,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Search,
   ShieldCheck,
   Sun,
+  Tags,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type {
   Account,
@@ -15,10 +22,11 @@ import type {
   AppSettings,
   Category,
   DateFormatOption,
+  MerchantRule,
   PersistentStorageStatus,
   Transaction,
 } from '../types';
-import { normalizeAppData } from '../db/storage';
+import { normalizeAppData, UNCLEAR_CATEGORY_ID } from '../db/storage';
 import { downloadFile } from '../utils/backup';
 import { formatBackupDateTime, formatCurrency, getTodayISO } from '../utils/format';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -30,6 +38,10 @@ interface SettingsViewProps {
   onRequestPersistentStorage: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onDeleteAccount: (accountId: string) => void;
+  onAddMerchantRule: (keyword: string, categoryId: string) => void;
+  onUpdateMerchantRule: (id: string, keyword: string, categoryId: string) => void;
+  onDeleteMerchantRule: (id: string) => void;
+  onResetMerchantRules: () => void;
   onExportJSON: () => void;
   onRestoreBackup: (restored: AppData) => void;
   onClearAllData: () => void;
@@ -50,18 +62,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onRequestPersistentStorage,
   onUpdateSettings,
   onDeleteAccount,
+  onAddMerchantRule,
+  onUpdateMerchantRule,
+  onDeleteMerchantRule,
+  onResetMerchantRules,
   onExportJSON,
   onRestoreBackup,
   onClearAllData,
   onOpenPaytmImport,
 }) => {
-  const { settings, accounts, categories, transactions } = data;
+  const { settings, accounts, categories, transactions, merchantRules } = data;
   const jsonInputRef = useRef<HTMLInputElement>(null);
 
   const [pendingRestore, setPendingRestore] = useState<AppData | null>(null);
   const [accountToDelete, setAccountToDelete] = useState<Account | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
+
+  // Merchant rules UI state
+  const [ruleSearch, setRuleSearch] = useState('');
+  const [newRuleKeyword, setNewRuleKeyword] = useState('');
+  const [newRuleCategoryId, setNewRuleCategoryId] = useState('cat_shopping');
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+  const [editRuleKeyword, setEditRuleKeyword] = useState('');
+  const [editRuleCategoryId, setEditRuleCategoryId] = useState('');
+  const [ruleToDelete, setRuleToDelete] = useState<MerchantRule | null>(null);
+  const [confirmResetRulesOpen, setConfirmResetRulesOpen] = useState(false);
+
+  const assignableCategories = useMemo(
+    () => categories.filter((c) => c.id !== UNCLEAR_CATEGORY_ID),
+    [categories]
+  );
+
+  const filteredRules = useMemo(() => {
+    const q = ruleSearch.trim().toLowerCase();
+    if (!q) return merchantRules;
+    return merchantRules.filter((rule) => {
+      const catName =
+        categories.find((c) => c.id === rule.categoryId)?.name.toLowerCase() ?? '';
+      return rule.keyword.toLowerCase().includes(q) || catName.includes(q);
+    });
+  }, [merchantRules, ruleSearch, categories]);
 
   const handleToggleTheme = (theme: 'dark' | 'light') => {
     onUpdateSettings({ theme });
@@ -137,6 +178,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const handleAddRuleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const kw = newRuleKeyword.trim();
+    if (!kw) return;
+    onAddMerchantRule(kw, newRuleCategoryId);
+    setNewRuleKeyword('');
+  };
+
+  const startEditingRule = (rule: MerchantRule) => {
+    setEditingRuleId(rule.id);
+    setEditRuleKeyword(rule.keyword);
+    setEditRuleCategoryId(rule.categoryId);
+  };
+
+  const saveEditedRule = (id: string) => {
+    const kw = editRuleKeyword.trim();
+    if (!kw) return;
+    onUpdateMerchantRule(id, kw, editRuleCategoryId);
+    setEditingRuleId(null);
+  };
+
   return (
     <div className="space-y-5 max-w-2xl">
       <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
@@ -167,7 +229,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Private & offline by design
             </h2>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              All your balances, transactions, and budgets are stored in IndexedDB strictly on this device. There is no account, no login, and no server.
+              All your balances, transactions, merchant rules, and budgets are stored in IndexedDB strictly on this device. There is no account, no login, and no server.
             </p>
             <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
               <span>
@@ -203,6 +265,180 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
         </div>
+      </section>
+
+      {/* Merchant Rules Section */}
+      <section className="rounded-3xl bg-white dark:bg-[#151A24] border border-slate-200/80 dark:border-slate-800 p-5 space-y-4 card-surface">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2.5">
+            <Tags className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Merchant rules ({merchantRules.length})
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Auto-categorize imported rows when description contains a keyword (case-insensitive). First match wins.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setConfirmResetRulesOpen(true)}
+            className="min-h-[32px] px-2.5 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 inline-flex items-center gap-1 shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Reset</span>
+          </button>
+        </div>
+
+        {/* Add Rule Form */}
+        <form onSubmit={handleAddRuleSubmit} className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            value={newRuleKeyword}
+            onChange={(e) => setNewRuleKeyword(e.target.value)}
+            placeholder="Keyword (e.g. Uber, Dmart)"
+            className="flex-1 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0E14] px-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          />
+          <div className="flex gap-2">
+            <select
+              value={newRuleCategoryId}
+              onChange={(e) => setNewRuleCategoryId(e.target.value)}
+              className="flex-1 sm:w-36 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0E14] px-2.5 text-sm text-slate-900 dark:text-slate-100"
+            >
+              {assignableCategories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="submit"
+              disabled={!newRuleKeyword.trim()}
+              className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add</span>
+            </button>
+          </div>
+        </form>
+
+        {/* Search Rules */}
+        {merchantRules.length > 0 && (
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={ruleSearch}
+              onChange={(e) => setRuleSearch(e.target.value)}
+              placeholder="Filter rules by keyword or category..."
+              className="w-full min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#0B0E14] pl-9 pr-3 text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+        )}
+
+        {/* Rules List */}
+        {filteredRules.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+            {merchantRules.length === 0
+              ? 'No merchant rules yet. Add one above or tap Reset to restore defaults.'
+              : 'No rules match your search.'}
+          </div>
+        ) : (
+          <div className="max-h-80 overflow-y-auto space-y-2 pr-1">
+            {filteredRules.map((rule) => {
+              const cat = categories.find((c) => c.id === rule.categoryId);
+              const isEditing = editingRuleId === rule.id;
+
+              if (isEditing) {
+                return (
+                  <div
+                    key={rule.id}
+                    className="rounded-2xl border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/40 dark:bg-emerald-500/5 p-2.5 flex flex-col sm:flex-row gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={editRuleKeyword}
+                      onChange={(e) => setEditRuleKeyword(e.target.value)}
+                      aria-label="Edit keyword"
+                      className="flex-1 min-h-[38px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B0E14] px-3 text-xs sm:text-sm text-slate-900 dark:text-slate-100"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={editRuleCategoryId}
+                        onChange={(e) => setEditRuleCategoryId(e.target.value)}
+                        aria-label="Edit category"
+                        className="flex-1 sm:w-32 min-h-[38px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B0E14] px-2 text-xs text-slate-900 dark:text-slate-100"
+                      >
+                        {assignableCategories.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => saveEditedRule(rule.id)}
+                        disabled={!editRuleKeyword.trim()}
+                        aria-label="Save rule"
+                        className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-emerald-600 text-white disabled:opacity-40"
+                      >
+                        <Check className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingRuleId(null)}
+                        aria-label="Cancel edit"
+                        className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151A24] text-slate-500"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <div
+                  key={rule.id}
+                  className="rounded-2xl border border-slate-200/70 dark:border-slate-800 px-3.5 py-2 flex items-center justify-between gap-2 bg-slate-50/60 dark:bg-[#0B0E14]/60"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: cat?.color ?? '#64748B' }}
+                    />
+                    <span className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {rule.keyword}
+                    </span>
+                    <span className="text-xs text-slate-500 dark:text-slate-400 shrink-0">
+                      → {cat?.name ?? 'Other'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => startEditingRule(rule)}
+                      aria-label={`Edit rule ${rule.keyword}`}
+                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRuleToDelete(rule)}
+                      aria-label={`Delete rule ${rule.keyword}`}
+                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-rose-500 hover:bg-rose-500/10"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Appearance & Formatting */}
@@ -395,7 +631,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         >
           <span className="flex items-center gap-2.5">
             <FileSpreadsheet className="w-4 h-4 text-emerald-500" />
-            <span>Import Paytm CSV, PDF, or SMS</span>
+            <span>Import Paytm / PhonePe CSV, PDF, or SMS</span>
           </span>
         </button>
 
@@ -486,7 +722,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <ConfirmDialog
         open={!!pendingRestore}
         title="Restore backup?"
-        message="This will replace your current accounts, transactions, and budgets with the backup file."
+        message="This will replace your current accounts, transactions, merchant rules, and budgets with the backup file."
         confirmLabel="Restore"
         destructive={false}
         onConfirm={() => {
@@ -514,9 +750,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       />
 
       <ConfirmDialog
+        open={!!ruleToDelete}
+        title={`Delete rule "${ruleToDelete?.keyword ?? ''}"?`}
+        message="Future statement imports will no longer auto-categorize this keyword."
+        confirmLabel="Delete"
+        onConfirm={() => {
+          if (ruleToDelete) {
+            onDeleteMerchantRule(ruleToDelete.id);
+            setRuleToDelete(null);
+          }
+        }}
+        onCancel={() => setRuleToDelete(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmResetRulesOpen}
+        title="Reset merchant rules to defaults?"
+        message="This restores the default merchant keywords and removes custom rules you added."
+        confirmLabel="Reset rules"
+        destructive={false}
+        onConfirm={() => {
+          setConfirmResetRulesOpen(false);
+          onResetMerchantRules();
+          setStatusMessage('Merchant rules reset to defaults.');
+        }}
+        onCancel={() => setConfirmResetRulesOpen(false)}
+      />
+
+      <ConfirmDialog
         open={confirmClearOpen}
         title="Delete all local data?"
-        message="This permanently erases all transactions, opening balances, and budgets stored on this device."
+        message="This permanently erases all transactions, opening balances, merchant rules, and budgets stored on this device."
         confirmLabel="Delete everything"
         onConfirm={() => {
           setConfirmClearOpen(false);

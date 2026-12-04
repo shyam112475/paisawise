@@ -12,6 +12,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import {
   computeAccountBalances,
+  createDefaultMerchantRules,
   createInitialAppData,
   loadAppData,
   requestPersistentStorage,
@@ -25,6 +26,7 @@ import type {
   AppData,
   AppSettings,
   Category,
+  MerchantRule,
   MonthlyBudget,
   ParsedImportEntry,
   ParsedSMSResult,
@@ -334,6 +336,81 @@ export default function App() {
     );
   };
 
+  const handleAddMerchantRule = (keyword: string, categoryId: string) => {
+    const cleanKw = keyword.trim();
+    if (!cleanKw) return;
+    if (data.settings.autoBackupEnabled) {
+      pendingAutoBackupRef.current = true;
+    }
+    setData((prev) => {
+      const existing = prev.merchantRules.find(
+        (r) => r.keyword.toLowerCase() === cleanKw.toLowerCase()
+      );
+      if (existing) {
+        return {
+          ...prev,
+          merchantRules: prev.merchantRules.map((r) =>
+            r.id === existing.id ? { ...r, keyword: cleanKw, categoryId } : r
+          ),
+        };
+      }
+      const created: MerchantRule = {
+        id: generateId('rule'),
+        keyword: cleanKw,
+        categoryId,
+        order: prev.merchantRules.length,
+        createdAt: new Date().toISOString(),
+      };
+      return {
+        ...prev,
+        merchantRules: [...prev.merchantRules, created],
+      };
+    });
+    showToast(`Rule saved for "${cleanKw}".`);
+  };
+
+  const handleUpdateMerchantRule = (
+    id: string,
+    keyword: string,
+    categoryId: string
+  ) => {
+    const cleanKw = keyword.trim();
+    if (!cleanKw) return;
+    if (data.settings.autoBackupEnabled) {
+      pendingAutoBackupRef.current = true;
+    }
+    setData((prev) => ({
+      ...prev,
+      merchantRules: prev.merchantRules.map((r) =>
+        r.id === id ? { ...r, keyword: cleanKw, categoryId } : r
+      ),
+    }));
+    showToast('Merchant rule updated.');
+  };
+
+  const handleDeleteMerchantRule = (id: string) => {
+    if (data.settings.autoBackupEnabled) {
+      pendingAutoBackupRef.current = true;
+    }
+    setData((prev) => ({
+      ...prev,
+      merchantRules: prev.merchantRules.filter((r) => r.id !== id),
+    }));
+    showToast('Merchant rule deleted.');
+  };
+
+  const handleResetMerchantRules = () => {
+    if (data.settings.autoBackupEnabled) {
+      pendingAutoBackupRef.current = true;
+    }
+    setData((prev) => ({
+      ...prev,
+      merchantRules: createDefaultMerchantRules(),
+      merchantRulesInitialized: true,
+    }));
+    showToast('Default merchant rules restored.');
+  };
+
   const handleConfirmImport = (
     entries: ParsedImportEntry[],
     source: TransactionSource
@@ -350,7 +427,7 @@ export default function App() {
       accountId: e.accountId,
       date: e.date,
       merchant: e.description,
-      notes: 'Imported from Paytm',
+      notes: 'Imported from statement',
       source,
       importFingerprint: e.fingerprint,
       createdAt: now,
@@ -547,6 +624,7 @@ export default function App() {
               <AddTransactionView
                 accounts={data.accounts}
                 categories={data.categories}
+                merchantRules={data.merchantRules}
                 settings={data.settings}
                 editingTransaction={editingTx}
                 initialMode={addInitialMode}
@@ -591,6 +669,10 @@ export default function App() {
                 onRequestPersistentStorage={handleRequestPersist}
                 onUpdateSettings={handleUpdateSettings}
                 onDeleteAccount={handleDeleteAccount}
+                onAddMerchantRule={handleAddMerchantRule}
+                onUpdateMerchantRule={handleUpdateMerchantRule}
+                onDeleteMerchantRule={handleDeleteMerchantRule}
+                onResetMerchantRules={handleResetMerchantRules}
                 onExportJSON={handleManualJsonBackup}
                 onRestoreBackup={handleRestoreBackup}
                 onClearAllData={handleClearAllData}
@@ -680,15 +762,17 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Paytm Import Modal */}
+      {/* Paytm & PhonePe Import Modal */}
       <PaytmImportModal
         open={importModalOpen}
         accounts={data.accounts}
         categories={data.categories}
+        merchantRules={data.merchantRules}
         existingTransactions={data.transactions}
         settings={data.settings}
         onClose={() => setImportModalOpen(false)}
         onConfirmImport={handleConfirmImport}
+        onAddMerchantRule={handleAddMerchantRule}
         onUseSMS={handleUseSMS}
       />
     </div>

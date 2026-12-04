@@ -1,6 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Check, ChevronLeft, ChevronRight } from 'lucide-react';
+import {
+  AlertCircle,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  HelpCircle,
+  Store,
+} from 'lucide-react';
 import { motion } from 'motion/react';
+import { UNCLEAR_CATEGORY_ID } from '../db/storage';
 import type { AppSettings, Category, MonthlyBudget, Transaction } from '../types';
 import { formatCurrency, formatMonthLabel, getMonthPrefix } from '../utils/format';
 import { CategoryIcon } from './Icons';
@@ -33,6 +41,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   useEffect(() => {
     setSubTab(initialSubTab);
   }, [initialSubTab]);
+
+  const [periodMode, setPeriodMode] = useState<'month' | 'all'>('month');
   const [selectedMonth, setSelectedMonth] = useState(() => getMonthPrefix());
   const [activeSliceId, setActiveSliceId] = useState<string | null>(null);
   const [activeBarMonth, setActiveBarMonth] = useState<string | null>(null);
@@ -50,43 +60,108 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   });
   const [budgetSavedMsg, setBudgetSavedMsg] = useState(false);
 
-  const monthData = useMemo(() => {
+  const periodData = useMemo(() => {
     let totalIn = 0;
     let totalOut = 0;
-    const byCat = new Map<string, number>();
+    let unclearTotal = 0;
+    let unclearCount = 0;
+
+    const byCat = new Map<string, { amount: number; count: number }>();
+    const byMerchant = new Map<string, { name: string; amount: number; count: number }>();
+
+    const unclearCat = categories.find(
+      (c) => c.id === UNCLEAR_CATEGORY_ID || c.name.toLowerCase() === 'unclear'
+    );
+    const resolvedUnclearId = unclearCat?.id ?? UNCLEAR_CATEGORY_ID;
 
     for (const tx of transactions) {
-      if (!tx.date.startsWith(selectedMonth)) continue;
+      if (periodMode === 'month' && !tx.date.startsWith(selectedMonth)) continue;
+
       if (tx.type === 'income') {
         totalIn += tx.amount;
       } else if (tx.type === 'expense') {
-        totalOut += tx.amount;
-        byCat.set(tx.categoryId, (byCat.get(tx.categoryId) ?? 0) + tx.amount);
+        const amt = Number(tx.amount) || 0;
+        totalOut += amt;
+
+        const catExists = categories.some((c) => c.id === tx.categoryId);
+        const catKey = catExists ? tx.categoryId : resolvedUnclearId;
+
+        const prevCat = byCat.get(catKey) ?? { amount: 0, count: 0 };
+        byCat.set(catKey, {
+          amount: prevCat.amount + amt,
+          count: prevCat.count + 1,
+        });
+
+        if (catKey === resolvedUnclearId) {
+          unclearTotal += amt;
+          unclearCount += 1;
+        }
+
+        const rawMerchant = tx.merchant?.trim() || 'Unknown merchant';
+        const merchantKey = rawMerchant.toLowerCase();
+        const prevM = byMerchant.get(merchantKey);
+        if (prevM) {
+          prevM.amount += amt;
+          prevM.count += 1;
+        } else {
+          byMerchant.set(merchantKey, {
+            name: rawMerchant,
+            amount: amt,
+            count: 1,
+          });
+        }
       }
     }
 
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    totalIn = round2(totalIn);
+    totalOut = round2(totalOut);
+    unclearTotal = round2(unclearTotal);
+
     const breakdown = Array.from(byCat.entries())
-      .map(([catId, amount]) => {
+      .map(([catId, info]) => {
         const cat = categories.find((c) => c.id === catId);
+        const amount = round2(info.amount);
         return {
           catId,
-          name: cat?.name ?? 'Other',
+          name: cat?.name ?? 'Unclear',
           icon: cat?.icon ?? 'tag',
           color: cat?.color ?? '#64748B',
           amount,
+          count: info.count,
           pct: totalOut > 0 ? (amount / totalOut) * 100 : 0,
         };
       })
       .sort((a, b) => b.amount - a.amount);
 
+    const breakdownSum = round2(breakdown.reduce((sum, item) => sum + item.amount, 0));
+
+    const topMerchants = Array.from(byMerchant.values())
+      .map((m) => {
+        const amount = round2(m.amount);
+        return {
+          name: m.name,
+          amount,
+          count: m.count,
+          pct: totalOut > 0 ? (amount / totalOut) * 100 : 0,
+        };
+      })
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 10);
+
     return {
       totalIn,
       totalOut,
-      savings: totalIn - totalOut,
+      savings: round2(totalIn - totalOut),
       breakdown,
+      breakdownSum,
       top3: breakdown.slice(0, 3),
+      unclearTotal,
+      unclearCount,
+      unclearPct: totalOut > 0 ? (unclearTotal / totalOut) * 100 : 0,
+      topMerchants,
     };
-  }, [transactions, selectedMonth, categories]);
+  }, [transactions, periodMode, selectedMonth, categories]);
 
   // Last 6 months spending bar chart data
   const monthlyBars = useMemo(() => {
@@ -120,8 +195,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     const circumference = 2 * Math.PI * radius;
     let cumulative = 0;
 
-    return monthData.breakdown.map((item) => {
-      const length = monthData.totalOut > 0 ? (item.amount / monthData.totalOut) * circumference : 0;
+    return periodData.breakdown.map((item) => {
+      const length =
+        periodData.totalOut > 0 ? (item.amount / periodData.totalOut) * circumference : 0;
       const offset = circumference - cumulative;
       cumulative += length;
       return {
@@ -130,7 +206,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         dashOffset: offset,
       };
     });
-  }, [monthData]);
+  }, [periodData]);
 
   const activeSlice =
     donutSegments.find((s) => s.catId === activeSliceId) ?? donutSegments[0] ?? null;
@@ -174,6 +250,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       ? Math.round((currentBudgetSpending.total / budget.overallLimit) * 100)
       : 0;
 
+  const periodLabel =
+    periodMode === 'all' ? 'all time' : formatMonthLabel(selectedMonth);
+
   return (
     <div className="space-y-5">
       {/* Top Sub-tab Switcher */}
@@ -210,27 +289,60 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
       {subTab === 'overview' ? (
         <div className="space-y-5">
-          {/* Month Picker */}
-          <div className="flex items-center justify-between rounded-2xl bg-white dark:bg-[#151A24] border border-slate-200 dark:border-slate-800 px-3 py-2 shadow-sm">
-            <button
-              type="button"
-              onClick={() => setSelectedMonth((m) => shiftMonthPrefix(m, -1))}
-              aria-label="Previous month"
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
-            >
-              <ChevronLeft className="w-5 h-5" />
-            </button>
-            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {formatMonthLabel(selectedMonth)}
-            </span>
-            <button
-              type="button"
-              onClick={() => setSelectedMonth((m) => shiftMonthPrefix(m, 1))}
-              aria-label="Next month"
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
-            >
-              <ChevronRight className="w-5 h-5" />
-            </button>
+          {/* Period / Month Picker */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <div className="flex-1 flex items-center justify-between rounded-2xl bg-white dark:bg-[#151A24] border border-slate-200 dark:border-slate-800 px-3 py-1.5 shadow-sm">
+              <button
+                type="button"
+                onClick={() => {
+                  setPeriodMode('month');
+                  setSelectedMonth((m) => shiftMonthPrefix(m, -1));
+                }}
+                aria-label="Previous month"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+              <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {periodMode === 'all' ? 'All time' : formatMonthLabel(selectedMonth)}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setPeriodMode('month');
+                  setSelectedMonth((m) => shiftMonthPrefix(m, 1));
+                }}
+                aria-label="Next month"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-[#151A24] border border-slate-200/80 dark:border-slate-800 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPeriodMode('month')}
+                className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold transition-colors ${
+                  periodMode === 'month'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Monthly
+              </button>
+              <button
+                type="button"
+                onClick={() => setPeriodMode('all')}
+                className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold transition-colors ${
+                  periodMode === 'all'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                All time
+              </button>
+            </div>
           </div>
 
           {/* Month Summary Card */}
@@ -239,48 +351,53 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">Total in</div>
                 <div className="mt-1 font-mono-num text-sm sm:text-lg font-bold text-emerald-600 dark:text-emerald-400 truncate">
-                  {formatCurrency(monthData.totalIn, settings.currencySymbol, { decimals: 0 })}
+                  {formatCurrency(periodData.totalIn, settings.currencySymbol)}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500 dark:text-slate-400">Total out</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Total out (debits)
+                </div>
                 <div className="mt-1 font-mono-num text-sm sm:text-lg font-bold text-rose-600 dark:text-rose-400 truncate">
-                  {formatCurrency(monthData.totalOut, settings.currencySymbol, { decimals: 0 })}
+                  {formatCurrency(periodData.totalOut, settings.currencySymbol)}
                 </div>
               </div>
               <div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">Savings</div>
                 <div
                   className={`mt-1 font-mono-num text-sm sm:text-lg font-bold truncate ${
-                    monthData.savings >= 0
+                    periodData.savings >= 0
                       ? 'text-emerald-600 dark:text-emerald-400'
                       : 'text-rose-600 dark:text-rose-400'
                   }`}
                 >
-                  {formatCurrency(monthData.savings, settings.currencySymbol, { decimals: 0 })}
+                  {formatCurrency(periodData.savings, settings.currencySymbol)}
                 </div>
               </div>
             </div>
 
-            {monthData.top3.length > 0 && (
+            {periodData.top3.length > 0 && (
               <div className="mt-5 pt-4 border-t border-slate-200/70 dark:border-slate-800/70">
                 <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2.5">
                   Top 3 spending categories
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {monthData.top3.map((item) => (
+                  {periodData.top3.map((item) => (
                     <div
                       key={item.catId}
                       className="flex items-center justify-between rounded-2xl bg-slate-50 dark:bg-slate-800/50 px-3 py-2.5"
                     >
                       <div className="flex items-center gap-2 min-w-0">
-                        <CategoryIcon icon={item.icon} className="w-4 h-4 shrink-0 text-slate-600 dark:text-slate-300" />
+                        <CategoryIcon
+                          icon={item.icon}
+                          className="w-4 h-4 shrink-0 text-slate-600 dark:text-slate-300"
+                        />
                         <span className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
                           {item.name}
                         </span>
                       </div>
                       <span className="font-mono-num text-xs font-semibold text-slate-900 dark:text-slate-100 shrink-0 ml-2">
-                        {Math.round(item.pct)}%
+                        {item.pct.toFixed(1)}%
                       </span>
                     </div>
                   ))}
@@ -288,6 +405,187 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
             )}
           </section>
+
+          {/* Dedicated Unclear / Person-to-person Total Card */}
+          <section
+            className={`rounded-3xl border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              periodData.unclearTotal > 0
+                ? 'bg-amber-50/70 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30'
+                : 'bg-white dark:bg-[#151A24] border-slate-200/80 dark:border-slate-800 card-surface'
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              <div
+                className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                  periodData.unclearTotal > 0
+                    ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <HelpCircle className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Unclear / Person-to-person
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                  {periodData.unclearCount === 0
+                    ? 'No uncategorized or person-to-person debits in this period.'
+                    : `${periodData.unclearCount} transaction${
+                        periodData.unclearCount === 1 ? '' : 's'
+                      } · ${periodData.unclearPct.toFixed(1)}% of total debits`}
+                </p>
+              </div>
+            </div>
+
+            <div className="text-left sm:text-right shrink-0">
+              <div
+                className={`font-mono-num text-xl font-bold ${
+                  periodData.unclearTotal > 0
+                    ? 'text-amber-800 dark:text-amber-300'
+                    : 'text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {formatCurrency(periodData.unclearTotal, settings.currencySymbol)}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                Always shown separately
+              </div>
+            </div>
+          </section>
+
+          {/* Category-wise Breakdown (Sorted High to Low, Sum = Total Debits) & Top 10 Merchants */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* Category-wise Breakdown Table */}
+            <section className="rounded-3xl bg-white dark:bg-[#151A24] border border-slate-200/80 dark:border-slate-800 p-5 card-surface flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Category-wise breakdown
+                  </h2>
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    High to low
+                  </span>
+                </div>
+
+                {periodData.breakdown.length === 0 ? (
+                  <div className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                    No debits recorded for {periodLabel}.
+                  </div>
+                ) : (
+                  <div className="mt-4 space-y-3">
+                    {periodData.breakdown.map((item) => (
+                      <div key={item.catId} className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-xs sm:text-sm">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: item.color }}
+                            />
+                            <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                              {item.name}
+                            </span>
+                            <span className="text-[11px] text-slate-400 shrink-0">
+                              ({item.count})
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2.5 font-mono-num shrink-0">
+                            <span className="text-xs text-slate-500 dark:text-slate-400">
+                              {item.pct.toFixed(1)}%
+                            </span>
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">
+                              {formatCurrency(item.amount, settings.currencySymbol)}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all duration-300"
+                            style={{
+                              width: `${Math.max(2, Math.min(100, item.pct))}%`,
+                              backgroundColor: item.color,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {periodData.breakdown.length > 0 && (
+                <div className="mt-5 pt-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs sm:text-sm">
+                  <span className="font-semibold text-slate-700 dark:text-slate-300">
+                    Total debits
+                  </span>
+                  <div className="flex items-center gap-2.5 font-mono-num">
+                    <span className="text-xs text-slate-500 dark:text-slate-400">100.0%</span>
+                    <span className="font-bold text-rose-600 dark:text-rose-400">
+                      {formatCurrency(periodData.breakdownSum, settings.currencySymbol)}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Merchant-wise Top 10 Spending List */}
+            <section className="rounded-3xl bg-white dark:bg-[#151A24] border border-slate-200/80 dark:border-slate-800 p-5 card-surface">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Store className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Top 10 merchants
+                  </h2>
+                </div>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  By spend
+                </span>
+              </div>
+
+              {periodData.topMerchants.length === 0 ? (
+                <div className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                  No merchant spending for {periodLabel}.
+                </div>
+              ) : (
+                <div className="mt-4 space-y-2.5">
+                  {periodData.topMerchants.map((merchant, idx) => (
+                    <div
+                      key={`${merchant.name}-${idx}`}
+                      className="rounded-2xl bg-slate-50/80 dark:bg-slate-800/40 px-3.5 py-2.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs sm:text-sm">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-5 h-5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-mono-num font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+                            {idx + 1}
+                          </span>
+                          <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                            {merchant.name}
+                          </span>
+                          <span className="text-[11px] text-slate-400 shrink-0">
+                            {merchant.count}x
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 font-mono-num shrink-0">
+                          <span className="text-xs text-slate-500 dark:text-slate-400">
+                            {merchant.pct.toFixed(1)}%
+                          </span>
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {formatCurrency(merchant.amount, settings.currencySymbol)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="h-1 w-full rounded-full bg-slate-200/70 dark:bg-slate-700/60 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-rose-500/80"
+                          style={{ width: `${Math.max(2, Math.min(100, merchant.pct))}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
 
           {/* Charts Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -297,9 +595,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 Spending by category
               </h2>
 
-              {monthData.breakdown.length === 0 ? (
+              {periodData.breakdown.length === 0 ? (
                 <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
-                  No expenses recorded for {formatMonthLabel(selectedMonth)}.
+                  No expenses recorded for {periodLabel}.
                 </div>
               ) : (
                 <div className="mt-4 flex flex-col sm:flex-row items-center gap-6">
@@ -339,7 +637,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
                   {/* Legend */}
                   <div className="w-full space-y-2 max-h-56 overflow-y-auto pr-1">
-                    {monthData.breakdown.map((item) => (
+                    {periodData.breakdown.map((item) => (
                       <button
                         key={item.catId}
                         type="button"

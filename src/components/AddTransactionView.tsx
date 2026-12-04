@@ -5,6 +5,7 @@ import type {
   Account,
   AppSettings,
   Category,
+  MerchantRule,
   ParsedSMSResult,
   Transaction,
   TransactionType,
@@ -17,6 +18,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 interface AddTransactionViewProps {
   accounts: Account[];
   categories: Category[];
+  merchantRules: MerchantRule[];
   settings: AppSettings;
   editingTransaction: Transaction | null;
   initialMode?: TransactionType;
@@ -31,6 +33,7 @@ interface AddTransactionViewProps {
 export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
   accounts,
   categories,
+  merchantRules,
   settings,
   editingTransaction,
   initialMode = 'expense',
@@ -138,7 +141,7 @@ export const AddTransactionView: React.FC<AddTransactionViewProps> = ({
 
   const handleParseSMS = () => {
     if (!smsText.trim()) return;
-    const parsed = parsePaytmSMS(smsText, categories);
+    const parsed = parsePaytmSMS(smsText, categories, merchantRules);
     setType(parsed.type);
     if (parsed.amount !== null) {
       setAmountStr(String(parsed.amount));

@@ -25,6 +25,8 @@ export type CategoryIconKey =
   | 'gift'
   | 'rotate-ccw'
   | 'sparkles'
+  | 'globe'
+  | 'help-circle'
   | 'tag';
 
 export interface Category {
@@ -34,6 +36,14 @@ export interface Category {
   icon: CategoryIconKey;
   color: string;
   isCustom?: boolean;
+}
+
+export interface MerchantRule {
+  id: string;
+  keyword: string;
+  categoryId: string;
+  order?: number;
+  createdAt?: string;
 }
 
 export type TransactionSource =
@@ -84,6 +94,8 @@ export interface AppData {
   accounts: Account[];
   categories: Category[];
   transactions: Transaction[];
+  merchantRules: MerchantRule[];
+  merchantRulesInitialized?: boolean;
   budget: MonthlyBudget;
   settings: AppSettings;
 }
@@ -97,6 +109,8 @@ export interface ParsedImportEntry {
   type: 'expense' | 'income';
   description: string;
   categoryId: string;
+  needsReview: boolean;
+  matchedKeyword?: string;
   accountId: string;
   include: boolean;
   isDuplicate: boolean;

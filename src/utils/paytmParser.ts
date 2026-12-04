@@ -1,5 +1,12 @@
 import * as pdfjsLib from 'pdfjs-dist';
-import type { Category, ParsedImportEntry, ParsedSMSResult, Transaction } from '../types';
+import { UNCLEAR_CATEGORY_ID } from '../db/storage';
+import type {
+  Category,
+  MerchantRule,
+  ParsedImportEntry,
+  ParsedSMSResult,
+  Transaction,
+} from '../types';
 import { generateId, getTodayISO, toLocalISODate } from './format';
 
 // Use locally bundled PDF.js worker so PDF parsing works 100% offline
@@ -37,6 +44,82 @@ export function buildExistingFingerprints(transactions: Transaction[]): Set<stri
     }
   }
   return set;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function doesKeywordMatch(description: string, keyword: string): boolean {
+  const kw = keyword.trim().toLowerCase();
+  if (!kw) return false;
+  const desc = description.toLowerCase();
+  // Short 1-2 char keywords (e.g. "Vi", "PG") require token boundaries to avoid false positives in names like "Ravi" or "LPG"
+  if (kw.length <= 2) {
+    const pattern = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(kw)}(?:$|[^a-z0-9])`, 'i');
+    return pattern.test(desc);
+  }
+  return desc.includes(kw);
+}
+
+export function getUnclearCategoryId(categories: Category[]): string {
+  return (
+    categories.find(
+      (c) => c.id === UNCLEAR_CATEGORY_ID || c.name.toLowerCase() === 'unclear'
+    )?.id ?? UNCLEAR_CATEGORY_ID
+  );
+}
+
+export function matchMerchantRule(
+  description: string,
+  merchantRules: MerchantRule[],
+  categories: Category[]
+): { categoryId: string; matchedKeyword?: string; needsReview: boolean } {
+  const unclearId = getUnclearCategoryId(categories);
+
+  for (const rule of merchantRules) {
+    if (!rule.keyword.trim()) continue;
+    if (doesKeywordMatch(description, rule.keyword)) {
+      const catExists = categories.some((c) => c.id === rule.categoryId);
+      if (catExists) {
+        return {
+          categoryId: rule.categoryId,
+          matchedKeyword: rule.keyword,
+          needsReview: rule.categoryId === unclearId,
+        };
+      }
+    }
+  }
+
+  return {
+    categoryId: unclearId,
+    needsReview: true,
+  };
+}
+
+export function extractMerchantKeyword(description: string): string {
+  let s = description.trim();
+  s = s.replace(
+    /^(?:paid\s+to|sent\s+to|money\s+sent\s+to|transfer\s+to|payment\s+to|received\s+from|credited\s+from|upi[-\s/]+)\s*/i,
+    ''
+  );
+  s = s.replace(/\s+(?:via|on|ref|utr|upi|avl|bal)\b.*$/i, '');
+  s = s.replace(/\s*[a-z0-9._-]+@[a-z0-9.-]+\s*/gi, ' ');
+  s = s.replace(/\s+/g, ' ').replace(/^[-,:;\s]+|[-,:;\s]+$/g, '').trim();
+  return s || description.trim();
+}
+
+export function sortParsedEntriesForReview(
+  entries: ParsedImportEntry[]
+): ParsedImportEntry[] {
+  return [...entries].sort((a, b) => {
+    const rank = (item: ParsedImportEntry) => {
+      if (item.isDuplicate) return 2;
+      if (item.needsReview) return 0;
+      return 1;
+    };
+    return rank(a) - rank(b);
+  });
 }
 
 export function guessCategoryId(
@@ -201,11 +284,18 @@ export function parsePaytmCSV(
   csvText: string,
   categories: Category[],
   existingTransactions: Transaction[],
+  merchantRules: MerchantRule[] = [],
   defaultAccountId = 'acc_paytm'
 ): ParsedImportEntry[] {
   const rows = parseCSVRows(csvText);
   if (rows.length < 2) {
-    return parsePaytmText(csvText, categories, existingTransactions, defaultAccountId);
+    return parsePaytmText(
+      csvText,
+      categories,
+      existingTransactions,
+      merchantRules,
+      defaultAccountId
+    );
   }
 
   // Locate header row (first row containing date/amount/debit/credit/details)
@@ -214,7 +304,12 @@ export function parsePaytmCSV(
     const joined = rows[i].join(' ').toLowerCase();
     if (
       (joined.includes('date') || joined.includes('time')) &&
-      (joined.includes('amount') || joined.includes('debit') || joined.includes('credit') || joined.includes('details') || joined.includes('activity'))
+      (joined.includes('amount') ||
+        joined.includes('debit') ||
+        joined.includes('credit') ||
+        joined.includes('details') ||
+        joined.includes('activity') ||
+        joined.includes('particulars'))
     ) {
       headerIdx = i;
       break;
@@ -226,7 +321,15 @@ export function parsePaytmCSV(
     headers.findIndex((h) => patterns.some((p) => p.test(h)));
 
   const dateCol = colIdx([/^date$/, /transaction\s*date/, /date/]);
-  const descCol = colIdx([/transaction\s*details/, /particulars/, /activity/, /narration/, /description/, /merchant/, /details/]);
+  const descCol = colIdx([
+    /transaction\s*details/,
+    /particulars/,
+    /activity/,
+    /narration/,
+    /description/,
+    /merchant/,
+    /details/,
+  ]);
   const extraDescCol = colIdx([/other\s*transaction/, /remark/, /notes/, /comment/]);
   const debitCol = colIdx([/^debit$/, /withdrawal/, /debit\s*amount/, /dr/]);
   const creditCol = colIdx([/^credit$/, /deposit/, /credit\s*amount/, /cr/]);
@@ -235,7 +338,13 @@ export function parsePaytmCSV(
   const statusCol = colIdx([/^status$/, /state/]);
 
   if (dateCol === -1 && amountCol === -1 && debitCol === -1 && creditCol === -1) {
-    return parsePaytmText(csvText, categories, existingTransactions, defaultAccountId);
+    return parsePaytmText(
+      csvText,
+      categories,
+      existingTransactions,
+      merchantRules,
+      defaultAccountId
+    );
   }
 
   const existingSet = buildExistingFingerprints(existingTransactions);
@@ -288,11 +397,12 @@ export function parsePaytmCSV(
     if (amount === null || amount <= 0) continue;
 
     let description = descCol !== -1 ? r[descCol] ?? '' : '';
-    const extra = extraDescCol !== -1 && extraDescCol !== descCol ? r[extraDescCol] ?? '' : '';
+    const extra =
+      extraDescCol !== -1 && extraDescCol !== descCol ? r[extraDescCol] ?? '' : '';
     if (extra && !description.toLowerCase().includes(extra.toLowerCase())) {
       description = description ? `${description} — ${extra}` : extra;
     }
-    description = description.replace(/\s+/g, ' ').trim() || 'Paytm transaction';
+    description = description.replace(/\s+/g, ' ').trim() || 'Statement transaction';
 
     if (amountCol !== -1 && typeCol === -1) {
       const rawAmt = (r[amountCol] ?? '').trim();
@@ -305,6 +415,7 @@ export function parsePaytmCSV(
 
     const fingerprint = makeImportFingerprint(date, amount, description);
     const isDuplicate = existingSet.has(fingerprint);
+    const ruleMatch = matchMerchantRule(description, merchantRules, categories);
 
     results.push({
       tempId: generateId('imp'),
@@ -312,7 +423,9 @@ export function parsePaytmCSV(
       amount,
       type,
       description,
-      categoryId: guessCategoryId(description, type, categories),
+      categoryId: ruleMatch.categoryId,
+      needsReview: ruleMatch.needsReview,
+      matchedKeyword: ruleMatch.matchedKeyword,
       accountId: defaultAccountId,
       include: !isDuplicate,
       isDuplicate,
@@ -320,13 +433,14 @@ export function parsePaytmCSV(
     });
   }
 
-  return results;
+  return sortParsedEntriesForReview(results);
 }
 
 export function parsePaytmText(
   rawText: string,
   categories: Category[],
   existingTransactions: Transaction[],
+  merchantRules: MerchantRule[] = [],
   defaultAccountId = 'acc_paytm'
 ): ParsedImportEntry[] {
   const lines = rawText
@@ -356,7 +470,11 @@ export function parsePaytmText(
 
   for (const block of blocks) {
     // Skip obvious header / footer noise
-    if (/^(date|page\s+\d|opening\s+balance|closing\s+balance|statement\s+summary|total\s+)/i.test(block)) {
+    if (
+      /^(date|page\s+\d|opening\s+balance|closing\s+balance|statement\s+summary|total\s+)/i.test(
+        block
+      )
+    ) {
       continue;
     }
 
@@ -366,8 +484,11 @@ export function parsePaytmText(
     if (!date) continue;
 
     // Strip the matched date before extracting amounts so date numbers aren't parsed as amounts
-    const withoutDate = (block.slice(0, dMatch.index) + ' ' + block.slice(dMatch.index + dMatch[0].length))
-      .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM)?\b/gi, ' ');
+    const withoutDate = (
+      block.slice(0, dMatch.index) +
+      ' ' +
+      block.slice(dMatch.index + dMatch[0].length)
+    ).replace(/\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM)?\b/gi, ' ');
 
     const matches = Array.from(withoutDate.matchAll(amountPattern))
       .map((m) => ({
@@ -377,7 +498,12 @@ export function parsePaytmText(
         drcr: (m[3] ?? '').toUpperCase(),
         hasCurrencyOrDecimal: /₹|Rs|INR|\.\d{2}|[+-]/i.test(m[0]),
       }))
-      .filter((m) => m.value !== null && m.value > 0 && (m.hasCurrencyOrDecimal || m.value < 10000000));
+      .filter(
+        (m) =>
+          m.value !== null &&
+          m.value > 0 &&
+          (m.hasCurrencyOrDecimal || m.value < 10000000)
+      );
 
     if (matches.length === 0) continue;
 
@@ -406,21 +532,26 @@ export function parsePaytmText(
     const description =
       withoutDate
         .replace(preferred.raw, ' ')
-        .replace(/\b(UPI|IMPS|NEFT|Ref\s*No\.?:?\s*\w+|UTR\s*:?\s*\w+)\b/gi, ' ')
-        .replace(/[|•]+/g, ' ')
+        .replace(/\b(UPI|IMPS|NEFT|DEBIT|CREDIT|DR|CR|Ref\s*No\.?:?\s*\w+|UTR\s*:?\s*\w+)\b/gi, ' ')
+        .replace(/[|•,]+/g, ' ')
         .replace(/\s+/g, ' ')
-        .trim() || 'Paytm transaction';
+        .replace(/^[-:;\s]+|[-:;\s]+$/g, '')
+        .trim() || 'Statement transaction';
 
     const fingerprint = makeImportFingerprint(date, preferred.value, description);
     const isDuplicate = existingSet.has(fingerprint);
+    const cleanDesc = description.slice(0, 100);
+    const ruleMatch = matchMerchantRule(cleanDesc, merchantRules, categories);
 
     results.push({
       tempId: generateId('imp'),
       date,
       amount: preferred.value,
       type,
-      description: description.slice(0, 100),
-      categoryId: guessCategoryId(description, type, categories),
+      description: cleanDesc,
+      categoryId: ruleMatch.categoryId,
+      needsReview: ruleMatch.needsReview,
+      matchedKeyword: ruleMatch.matchedKeyword,
       accountId: defaultAccountId,
       include: !isDuplicate,
       isDuplicate,
@@ -428,7 +559,7 @@ export function parsePaytmText(
     });
   }
 
-  return results;
+  return sortParsedEntriesForReview(results);
 }
 
 export async function extractTextFromPDF(file: File): Promise<string> {
@@ -488,7 +619,8 @@ export async function extractTextFromPDF(file: File): Promise<string> {
 
 export function parsePaytmSMS(
   smsText: string,
-  categories: Category[]
+  categories: Category[],
+  merchantRules: MerchantRule[] = []
 ): ParsedSMSResult {
   const clean = smsText.replace(/\s+/g, ' ').trim();
 
@@ -536,7 +668,10 @@ export function parsePaytmSMS(
     accountId = /paytm/i.test(clean) && !/a\/c/i.test(clean) ? 'acc_paytm' : 'acc_bank';
   }
 
-  const categoryId = guessCategoryId(merchant || clean, type, categories);
+  const ruleMatch = matchMerchantRule(merchant || clean, merchantRules, categories);
+  const categoryId = !ruleMatch.needsReview
+    ? ruleMatch.categoryId
+    : guessCategoryId(merchant || clean, type, categories);
 
   return {
     amount,

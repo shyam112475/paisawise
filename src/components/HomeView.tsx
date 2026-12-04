@@ -215,7 +215,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 className="min-h-[44px] flex items-center justify-center gap-2 rounded-2xl bg-emerald-50 dark:bg-emerald-500/12 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs sm:text-sm font-medium px-3 py-2.5 transition-colors whitespace-nowrap"
               >
                 <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                <span>Paytm Import</span>
+                <span>Import Statement</span>
               </motion.button>
             </div>
           </motion.section>

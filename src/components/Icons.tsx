@@ -7,7 +7,9 @@ import {
   CreditCard,
   Film,
   Gift,
+  Globe,
   HeartPulse,
+  HelpCircle,
   Home,
   Landmark,
   Receipt,
@@ -53,6 +55,10 @@ export const CategoryIcon: React.FC<{ icon: CategoryIconKey; className?: string 
       return <RotateCcw className={className} />;
     case 'sparkles':
       return <Sparkles className={className} />;
+    case 'globe':
+      return <Globe className={className} />;
+    case 'help-circle':
+      return <HelpCircle className={className} />;
     case 'tag':
     default:
       return <Tag className={className} />;
